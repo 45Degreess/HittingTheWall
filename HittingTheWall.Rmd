@@ -1,0 +1,549 @@
+---
+title: "Hitting The Wall"
+author: "Chidiebere Umah"
+date: "2026-04-16"
+output:
+  bookdown::pdf_document2:
+    toc: true
+    toc_depth: 2
+    number_sections: false
+    fig_caption: true
+    latex_engine: xelatex
+header-includes:
+  - \usepackage{booktabs}
+  - \usepackage{float}
+  - \floatplacement{figure}{H}
+  - \usepackage{caption}
+  - \captionsetup[table]{skip=5pt}
+---
+
+
+```{r warning= F, message=FALSE, echo=FALSE}
+knitr::opts_chunk$set(
+  echo    = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  results='hide',
+  fig.align = "center",
+  fig.width  = 7,
+  fig.height = 4.5
+)
+```
+
+``` {r Data load}
+
+bombing <- read.table("HittingTheWall_2026.txt",header = TRUE)
+bombing$Bombed = as.numeric(bombing$Bombed)
+color.gradient = function(x, colors=c('hotpink','black','cyan2'), colsteps=50)
+{
+  colpal = colorRampPalette(colors)
+  return( colpal(colsteps)[ findInterval(x, seq(min(x),max(x), length=colsteps)) ] )
+}
+```
+\newpage
+
+
+
+## A) Exploratory Data Analysis (EDA)
+The data contains a Binary Response Variable $Bombed$, three continuous variables $AveSpeed$, $Fluid$ and $Carbs$, and one other Binary variable $Sex$.
+
+The input-response relationship between Bombed and the other binary variable can be represented using a barchart:
+
+```{r sex-barchart, fig.cap= "Bombing rate by sex, showing the proportion of male and female runners who bombed (TRUE) relative to those who did not (FALSE)."}
+# barchart
+
+par(mfrow = c(1,1), pty = "s")
+tab <- prop.table(table(bombing$Sex, bombing$Bombed), 1)
+rownames(tab) <- c("Female", "Male")
+colnames(tab) = c("FALSE", "TRUE")
+
+barplot(tab, beside = T,legend.text = c("Female","Male"), xlab = "Bombed", ylab = "Proportion", names.arg = c("FALSE","TRUE"), col = c("hotpink", "cyan"),args.legend = list(x = "topleft"))
+
+
+```
+Figure \@ref(fig:sex-barchart) shows the proportion of bombing by sex. Females bombed at a lower rate than males, suggesting sex has an effect on the bombing probability. However this effect is not large as the difference is small thus sex alone is not a strong predictor. 
+
+The input-response relationship between Bombed and the three continuous variables can be shown using the plots below:
+
+```{r boxplot, fig.cap= "Boxplots comparing average first-half speed, fluid intake, and carbohydrate intake between runners who did and did not bomb during the marathon."}
+
+par(mfrow = c(1,3), pty = "s")
+
+boxplot(Fluid~Bombed, xlab = "Bombed", ylab = "Fluid Intake (l/h)", col = c("hotpink", "cyan"), names = c("FALSE", "TRUE"), data=bombing)
+
+boxplot(Carbs~Bombed, xlab = "Bombed", ylab = "Carbohydrate Intake (g/h)", col = c("hotpink", "cyan"), names = c("FALSE", "TRUE"), data=bombing)
+
+boxplot(AveSpeed~Bombed, xlab = "Bombed", ylab = "Average Speed (km/h)", col = c("hotpink", "cyan"), names = c("FALSE", "TRUE"), data=bombing)
+
+
+```
+
+Figure \@ref(fig:boxplot) shows the distribution of each of the continuous variable  by bombing status.
+
+The distribution of $Fluid$ (Fluid Intake) shows that the median fluid intake of runners who bombed is visibly lower than those who did not bomb. However the two groups overlap ruling out a linear separation threshold.
+
+The distribution of $Carbs$ (Carbohydrate Intake) displays a similar pattern as the Fluid Intake plot that being bombers take in noticeably fewer carbs, but the distributions still overlap ruling out a linear separation threshold.
+
+The distribution of $AveSpeed$ is nearly identical between the two groups, suggesting average speed alone is a weak predictor of bombing. Any effect of speed is likely an interaction with other variables.
+
+
+The overlap in all three continuous variables input-response relationship is non-linear and the minimal effect of $Sex$ on bombing probability call for a flexible non-linear model such as a neural network to be used.
+
+## B) Softmax Equivalence 
+
+Starting from Equation 2 and applying the identity $\exp(a - b) = \exp(a)\exp(-b)$, the numerator and each term of the Summation in the denominator can be rewritten as:
+
+$$
+\sigma(z_j) = \frac{\exp(z_j - z^\star)}{\sum_{i=1}^{q} \exp(z_i - z^\star)} = \frac{\exp(z_j)\exp(-z^\star)}{\sum_{i=1}^{q} \exp(z_i)\exp(-z^\star)}.
+$$
+
+Since $\exp(-z^\star)$ in the denominator does not depend on the summation index $i$, it can be factored out leading to:
+
+$$
+\sigma(z_j) = \frac{\exp(z_j)\exp(-z^\star)}{\exp(-z^\star)\sum_{i=1}^{q} \exp(z_i)}.
+$$
+
+The $\exp(-z^\star)$ terms cancel between numerator and denominator, giving:
+
+$$
+\sigma(z_j) = \frac{\exp(z_j)}{\sum_{i=1}^{q} \exp(z_i)},
+$$
+
+which is Equation 1 therefore the terms are equivalent for any choice of $z^\star$.
+
+Equation 2 is preferred in practice for reasons of numerical stability. When dealing with large/ very small floating point numbers, $\exp(z)$ overflows to `Inf` in the case of large numbers or the 0 in the case of large negative numbers (small floating point numbers), which can easily occur for pre-activations at the output layer during training. Subtracting $z^\star = \max\{z_1, z_2, \ldots, z_q\}$ before exponentiating shifts the largest input to zero, so that every exponential evaluates to a value in $(0, 1]$. This guarantees that the denominator is at least one and that no term overflows.
+
+
+## C) Softmax Function 
+
+```{r echo=TRUE}
+
+# softmax <- function(Z) {
+#   # Column-wise max
+#   z_star <- apply(Z, 2, max)
+# 
+#   exp_Z <- exp(t(t(Z) - z_star))
+# 
+#   t(t(exp_Z) / colSums(exp_Z))
+# }
+
+softmax = function(Z)
+{
+   q = dim(Z)[1]
+   N = dim(Z)[2]
+   ones = matrix(1, q, 1)  # q x 1
+
+   # Column-wise max
+   z_star = matrix(apply(Z, 2, max), 1, N)
+   Z_shift = Z - ones %*% z_star
+
+   # Exponentiate:
+   exp_Z = exp(Z_shift)
+
+   # 
+   col_sums = matrix(colSums(exp_Z), 1, N)
+   exp_Z / (ones %*% col_sums)
+}
+```
+
+
+## D) Split-Brain as a Standard Network
+
+To represent the split-brain architecture as a STANDARD $(2m, 2)$-network, we must combine inputs into a single matrix and use diagonal weight matrices. 
+**1. Input Structure**
+We define the input matrix $\mathbf{X}$ by combining the sub-network inputs. If there are N observations then the resulting matrix has dimensions $(p^u + p^v) \times N$:
+
+$$
+X = \begin{bmatrix} X^u \\ X^v \end{bmatrix}_{(p^u + p^v) \times N},
+$$
+**2. Weights and Biases**
+We define diagonal weight matrices with combined biases for the first hidden layer:
+
+$$
+W_1 = \begin{bmatrix} W_1^u & \mathbf{0} \\ \mathbf{0} & W_1^v \end{bmatrix}_{2m \times (p^u + p^v)}, \quad b_1 = \begin{bmatrix} b^{1u} \\ b^{1v} \end{bmatrix}_{2m \times 1}.
+$$
+For the second hidden layer this layer collapses each hemisphere's $m$ hidden nodes into a single node per hemisphere, resulting in the following weight matrix and bias:
+
+$$
+W_2 = \begin{bmatrix} W_2^u & \mathbf{0} \\ \mathbf{0} & W_2^v \end{bmatrix}_{2 \times 2m}, \quad b_2 = \begin{bmatrix} b^{2u} \\ b^{2v} \end{bmatrix}_{2 \times 1}.
+$$
+
+The output layer is fully connected and has standard structure. The forward pass then follows the standard updating equations,
+
+$$
+A_1 = \tanh(W_1 X + b_1), \quad A_2 = \tanh(W_2 A_1 + b_2), \quad A_3 = \mathrm{softmax}(W_3 A_2 + b_3).
+$$
+
+The zero blocks in $W_1$ and $W_2$ enforce the structural constraint that the two hemispheres do not exchange information until the output layer.
+
+
+## E) Input and Output Matrices
+
+```{r echo=TRUE, build-matrices}
+# AveSpeed, Sex
+Xu = cbind(bombing$AveSpeed, bombing$Sex)
+
+# Fluid, Carbs
+Xv = cbind(bombing$Fluid, bombing$Carbs)
+
+# Column 1: Bombed = TRUE, Column 2: Bombed = FALSE
+Y = cbind(bombing$Bombed, 1 - bombing$Bombed)
+```
+## F) Parameter Count
+
+The split-brain network has the following parameters:
+
+- **First hidden layer:** each hemisphere contributes a $m \times p$ weight matrix and an $m$-vector of biases.
+- **Second hidden layer:** each hemisphere contributes a $1 \times m$ weight matrix and a scalar bias.
+- **Output layer:** a $q \times 2$ weight matrix and a $q$-vector of biases.
+
+The total number of weights is,
+
+$$
+N_W = m(p_u + p_v) + 2m + 2q,
+$$
+
+and the total number of biases is,
+
+$$
+N_b = 2m + 2 + q.
+$$
+
+For the present dataset with $p_u = p_v = 2$, $q = 2$, and $m = 4$,
+
+$$
+N_W = 4(2+2) + 2(4) + 2(2) = 28, \qquad N_b = 2(4) + 2 + 2 = 12,
+$$
+
+giving $N_W + N_b = 40$ weights and biases in total.
+
+## G) Split-Brain Function
+
+```{r echo=TRUE, forward-pass}
+# Hidden layer activation
+sig1 = function(z)
+{
+   tanh(z)
+}
+
+# Xu    - Input matrix for u-hemisphere
+# Xv    - Input matrix for v-hemisphere 
+# Y     - Response matrix
+# theta - Parameter vector (all weights and biases)
+# m     - Number of nodes on the first hidden layer
+# nu    - L2 Regularization parameter
+split_brain = function(Xu, Xv, Y, theta, m, nu)
+{
+   N   = dim(Xu)[1]
+   p_u = dim(Xu)[2]
+   p_v = dim(Xv)[2]
+   q   = dim(Y)[2]
+   
+   # Hemisphere u layer 1
+   index = 1:(p_u*m)
+   W1u   = matrix(theta[index],p_u,m)
+   index = max(index)+1:m
+   b1u   = matrix(theta[index],m,1)
+   
+   # Hemisphere v layer :
+   index = max(index)+1:(p_v*m)
+   W1v   = matrix(theta[index],p_v,m)
+   index = max(index)+1:m
+   b1v   = matrix(theta[index],m,1)
+   
+   # Hemisphere u layer 2
+   index = max(index)+1:m
+   W2u   = matrix(theta[index],m,1)
+   index = max(index)+1
+   b2u   = matrix(theta[index],1,1)
+   
+   # Hemisphere v layer 2 
+   index = max(index)+1:m
+   W2v   = matrix(theta[index],m,1)
+   index = max(index)+1
+   b2v   = matrix(theta[index],1,1)
+   
+   # Output layer 
+   index = max(index)+1:(2*q)
+   W3    = matrix(theta[index],2,q)
+   index = max(index)+1:q
+   b3    = matrix(theta[index],q,1)
+   
+   ones = matrix(1,N,1)
+   A0u  = t(Xu)
+   A0v  = t(Xv)
+   
+   # First hidden layer 
+   A1u  = sig1(t(W1u)%*%A0u + b1u%*%t(ones))   # m x N
+   A1v  = sig1(t(W1v)%*%A0v + b1v%*%t(ones))   # m x N
+   
+   # Second hidden layer
+   A2u  = sig1(t(W2u)%*%A1u + b2u%*%t(ones))   # 1 x N
+   A2v  = sig1(t(W2v)%*%A1v + b2v%*%t(ones))   # 1 x N
+   
+   A2   = rbind(A2u, A2v)                      # 2 x N
+   
+   # Output layer:
+   A3   = softmax(t(W3)%*%A2 + b3%*%t(ones))   # q x N
+   Yhat = t(A3)
+   
+   E1 = -sum(Y*log(Yhat))
+   E2 = E1/N + nu/N*(sum( W1u^2)+sum(W1v^2)+sum(W2u^2)+sum(W2v^2)+sum(W3^2))
+    
+   return(list(Yhat = Yhat, E1 = E1, E2 = E2))
+}
+```
+
+
+## H) Validation Analysis for m = 4
+
+```{r echo=TRUE,cache=TRUE, validation, fig.asp=1, fig.width=5, fig.cap="Validation cross-entropy against the L2 regularisation parameter $\\nu$ on a log scale. The vertical dashed line marks the chosen $\\nu$."}
+
+n_pars = function(p_u, p_v, q, m)
+{
+   # Weights
+   NW = m*(p_u + p_v) + 2*m + 2*q
+   # Biases
+   Nb = 2*m + 2 + q
+   c(weights = NW, biases = Nb, total = NW + Nb)
+}
+
+nu = 0
+obj_pen = function(pars)
+{
+   res = split_brain(Xu_tr, Xv_tr, Y_tr, pars, m, nu)
+   return(res$E2)
+}
+
+# 80-20 split
+set.seed(2026)
+N         = dim(Xu)[1]
+t_idx <- sample(N, 0.8 * N)
+
+Xu_tr = Xu[t_idx,]
+Xv_tr = Xv[t_idx,]
+Y_tr  = Y[t_idx,]
+
+Xu_va = Xu[-t_idx,]
+Xv_va = Xv[-t_idx,]
+Y_va  = Y[-t_idx,]
+
+
+m   = 4
+p_u = dim(Xu)[2]
+p_v = dim(Xv)[2]
+q   = dim(Y)[2]
+
+npars = n_pars(p_u, p_v, q, m)[3]
+
+set.seed(2026)
+theta_rand = runif(npars, -1, 1)
+
+n_val  = 30
+nu_seq = exp(seq(-5, 3, length = n_val))
+
+val_err   = rep(NA, n_val)
+train_err = rep(NA, n_val)
+
+for(k in 1:n_val)
+{
+   nu = nu_seq[k]
+   res_opt = nlm(obj_pen, theta_rand, iterlim = 1000)
+
+   res_tr = split_brain(Xu_tr, Xv_tr, Y_tr, res_opt$estimate, m, nu = 0)
+   res_va = split_brain(Xu_va, Xv_va, Y_va, res_opt$estimate, m, nu = 0)
+
+   train_err[k] = res_tr$E1/dim(Y_tr)[1]
+   val_err[k]   = res_va$E1/dim(Y_va)[1]
+}
+
+# best level of regularisation
+nu_star = nu_seq[which.min(val_err)]
+
+# Plot validation curve
+plot(val_err ~ log(nu_seq), type = 'b',
+     xlab = expression(log(nu)), ylab = 'Validation cross-entropy',
+     pch = 16)
+abline(v = log(nu_star), lty = 2)
+
+
+nu_star
+```
+
+The chosen regularisation level is $\nu = `r round(nu_star, 4)`$ marked by the vertical line, which minimises the validation cross-entropy. Figure \@ref(fig:validation) shows that validation loss increases once $\nu > `r round(nu_star, 4)`$ and then plateaus around $\log(\nu) \approx `r round(log(2), 2)`$ indicating that regularisation shrunk the parameters too much so the model ends up under fitting.
+
+## I) Response Curves at 12 km/h
+
+```{r response-curves,cache=TRUE,echo=TRUE, fig.asp=1, fig.width=8, fig.cap="Predicted probability of bombing as a function of fluid and carbohydrate intake for a runner targeting 12 km/h over the first half of the race, shown separately for female (left) and male (right) runners."}
+nu = nu_star
+obj_pen_full = function(pars)
+{
+   res = split_brain(Xu, Xv, Y, pars, m, nu)
+   return(res$E2)
+}
+
+
+
+set.seed(2026)
+theta_rand = runif(npars, -1, 1)
+res_opt    = nlm(obj_pen_full, theta_rand, iterlim = 1000)
+
+# Build a grid over Fluid and Carbs
+M     = 100
+fluid = seq(min(bombing$Fluid), max(bombing$Fluid), length = M)
+carbs = seq(min(bombing$Carbs), max(bombing$Carbs), length = M)
+ff    = rep(fluid, M)
+cc    = rep(carbs, each = M)
+
+# Fix AveSpeed at 12 km/h, vary Sex across the two panels
+XXu_f = cbind(12, 0)[rep(1, M^2),]   # female, AveSpeed = 12
+XXu_m = cbind(12, 1)[rep(1, M^2),]   # male,   AveSpeed = 12
+XXv   = cbind(ff, cc)
+YY    = matrix(0, M^2, 2)
+
+res_response_f = split_brain(XXu_f, XXv, YY, res_opt$estimate, m, nu)
+res_response_m = split_brain(XXu_m, XXv, YY, res_opt$estimate, m, nu)
+
+par(mfrow = c(1,2), pty = 's')
+plot(ff ~ cc, pch = 16, cex = 0.5,
+     col = color.gradient(res_response_f$Yhat[,1]),
+     ylab = 'Fluid (l/h)', xlab = 'Carbs (g/h)',
+     main = 'Female, AveSpeed = 12 km/h')
+legend('bottomleft',
+       title = 'P(bombed)',
+       legend = c('0.00', '0.25', '0.50', '0.75', '1.00'),
+       fill   = color.gradient(c(0, 0.25, 0.5, 0.75, 1)),
+       bty    = 'n',
+       cex    = 0.8)
+plot(ff ~ cc, pch = 16, cex = 0.5,
+     col = color.gradient(res_response_m$Yhat[,1]),
+     ylab = 'Fluid (l/h)', xlab = 'Carbs (g/h)',
+     main = 'Male, AveSpeed = 12 km/h')
+legend('bottomleft',
+       title = 'P(bombed)',
+       legend = c('0.00', '0.25', '0.50', '0.75', '1.00'),
+       fill   = color.gradient(c(0, 0.25, 0.5, 0.75, 1)),
+       bty    = 'n',
+       cex    = 0.8)
+```
+
+
+## J) Interpret Results
+Figure \@ref(fig:response-curves) shows the predicted probability of bombing for a runner targeting an average speed of 12 km/h in the first half of the race. The probability is plotted as a joint function of carb intake and fluid intake and is separated by $Sex$.
+
+For Females, Figure \@ref(fig:response-curves) shows that the pink zone where the probability of bombing is low extends across mid-to high values of fluid intake. This indicates that fluid intake is important for Females. Figure \@ref(fig:response-curves) also shows that High carb 90- 100 g/h intake regardless of fluid intake leads to a high probability of bombing at this speed.
+
+For Males, Figure \@ref(fig:response-curves) shows, the pink zone is smaller than that of Females and is centered around moderate carb intake 40-85 g/h and moderate fluid intake 0.4 - 1.8 l/h. The cyan area (where the probability of bombing is high) is larger than that of a Female indicating that at this speed, males are more likely to bomb than females.
+
+Overall, both surfaces are clearly non-linear, and the boundary shape itself differs between sexes consistent with the use of a non-linear model class.
+
+## K) Empirical  Advantage
+To assess whether the split-brain architecture offers any empirical advantage on the present data, it is needed to compare its validation performance to a standard fully-connected $(2m, 2)$-network fit to the same inputs and response.
+
+```{r cache=TRUE}
+neural_net = function(X,Y, theta,d, nu)
+{
+	 # Relevant dimensional variables:
+	 N = dim(X)[1]
+	 p = dim(X)[2]
+	 q = dim(Y)[2]
+  
+	 dims = c(p,d,q)
+   
+   # Populate weight-matrix and bias vectors:
+	 index = 1:(dims[1]*dims[2])
+   W1    = matrix(theta[index],dims[1],dims[2])
+   index = max(index)+1:(dims[2]*dims[3])
+   W2    = matrix(theta[index],dims[2],dims[3])
+   index = max(index)+1:(dims[3]*dims[4])
+   W3    = matrix(theta[index],dims[3],dims[4])
+   
+   index = max(index)+1:(dims[2])
+   b1    = matrix(theta[index],dims[2],1)
+   index = max(index)+1:(dims[3])
+   b2    = matrix(theta[index],dims[3],1)
+   index = max(index)+1:(dims[4])
+   b3    = matrix(theta[index],dims[4],1)
+   
+   # Evaluate network:
+   Yhat = matrix(NA,N,q)
+   #for(i in 1:N)
+   #{
+   #	   a0 = cbind(X[i,])
+   #	   a1 = sig1(t(W1)%*%a0+b1)
+   #	   a2 = sig2(t(W2)%*%a1+b2)
+   #	   Yhat[i,] = a2
+   #}
+   
+   ones = matrix(1,N,1)
+   A0   = t(X) # B.C.
+   A1   = sig1(t(W1)%*%A0+b1%*%t(ones)) # Hidden 1
+   A2   = sig1(t(W2)%*%A1+b2%*%t(ones)) # Hidden 2
+   A3   = softmax(t(W3)%*%A2+b3%*%t(ones)) # Output
+   Yhat = t(A3)
+   
+
+   # Calculate error:
+   
+   E1 = -sum(Y*log(Yhat))
+   E2 = E1/N+nu/N*(sum(W1^2)+sum(W2^2)+sum(W3^2))
+   
+   # Return predictions and error:
+   return(list(A2 = A2, A1 = A1,Yhat = Yhat,E1 = E1, E2 = E2))
+}
+# Combined input for the standard net:
+X_combined_tr = cbind(Xu_tr, Xv_tr)   # N_tr x 4
+X_combined_va = cbind(Xu_va, Xv_va)   # N_va x 4
+X_combined    = cbind(Xu, Xv)
+
+# Parameter count for standard (2m, 2)-net with p = 4, q = 2:
+p_std    = dim(X_combined_tr)[2]
+npars_std = p_std*2*m + 2*m + 2*m*2 + 2 + 2*q + q
+
+nu_seq_std   = exp(seq(-5, 3, length = 30))
+val_err_std  = rep(NA, length(nu_seq_std))
+d_std = c(2*m, 2) 
+obj_std = function(pars)
+{
+	 res = neural_net(X_combined_tr, Y_tr, pars, d_std, nu)
+	 return(res$E2)
+}
+for(k in seq_along(nu_seq_std))
+{
+   nu = nu_seq_std[k]
+   set.seed(2026)
+   theta_rand_std = runif(npars_std, -1, 1)
+   res_opt = nlm(obj_std, theta_rand_std, iterlim = 1000)
+   
+   res_va  = neural_net(X_combined_va, Y_va, res_opt$estimate, d_std, 0)
+   val_err_std[k] = res_va$E1 / dim(Y_va)[1]
+}
+
+nu_star_std = nu_seq_std[which.min(val_err_std)]
+
+
+```
+```{r echo=TRUE, results='markup', comparison, fig.asp=1, fig.cap="Validation cross-entropy against the L2 regularisation parameter $\\nu$ on a log scale, comparing the split-brain network to a standard $(2m, 2)$-network. Vertical dashed lines mark the respective optimal regularisation levels."} 
+
+cat("Standard network best val loss:", min(val_err_std), "\n")
+cat("Split-brain best val loss:    ", min(val_err),     "\n")
+nu_star_std = nu_seq_std[which.min(val_err_std)]
+
+
+# Plot validation curves
+plot(val_err ~ log(nu_seq), type = 'b', pch = 16, col = 'hotpink',
+     ylim = range(c(val_err, val_err_std)),
+     xlab = expression(log(nu)), ylab = 'Validation cross-entropy')
+lines(val_err_std ~ log(nu_seq_std), type = 'b', pch = 16, col = 'cyan')
+
+abline(v = log(nu_star),     lty = 2, col = 'hotpink')
+abline(v = log(nu_star_std), lty = 2, col = 'cyan')
+
+legend('topleft',
+       legend = c('Split-brain', 'Standard (2m, 2)'),
+       col    = c('hotpink', 'cyan'),
+       pch    = 16, lty = 1, bty = 'n')
+
+```
+
+The Split-Brain architecture assumes nutritional variables $Fluid$ and $Carbs$ and Demographic/Performance variables $Sex$ and $AveSpeed$ are independent from one another. However as seen in Figure \@ref(fig:response-curves), this relationship does not always hold as the optimal $Fluid$ and $Carbs$ intake levels are dependent om $Sex$. \@ref(fig:comparison) shows that the Standard network performs better than the split-brain network. Therefore the standard network which allows inputs to be modeled more freely is better suited and we can say there is no empirical advantage to using the split-brain network.
